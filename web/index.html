@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>URL Shortener</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
+        .container { max-width: 800px; margin: 0 auto; padding: 40px 20px; }
+        h1 { text-align: center; font-size: 2.5rem; margin-bottom: 8px; background: linear-gradient(135deg, #818cf8, #c084fc); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .subtitle { text-align: center; color: #94a3b8; margin-bottom: 40px; }
+        .card { background: #1e293b; border-radius: 12px; padding: 24px; margin-bottom: 24px; border: 1px solid #334155; }
+        .card h2 { font-size: 1.2rem; margin-bottom: 16px; color: #c084fc; }
+        .form-group { display: flex; gap: 12px; margin-bottom: 12px; }
+        input[type="text"], input[type="url"] { flex: 1; padding: 12px 16px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #e2e8f0; font-size: 1rem; outline: none; transition: border-color 0.2s; }
+        input:focus { border-color: #818cf8; }
+        input::placeholder { color: #64748b; }
+        .btn { padding: 12px 24px; border-radius: 8px; border: none; font-size: 1rem; font-weight: 600; cursor: pointer; transition: all 0.2s; }
+        .btn-primary { background: linear-gradient(135deg, #818cf8, #c084fc); color: white; }
+        .btn-primary:hover { opacity: 0.9; transform: translateY(-1px); }
+        .btn-secondary { background: #334155; color: #e2e8f0; }
+        .btn-secondary:hover { background: #475569; }
+        .result { margin-top: 16px; padding: 16px; background: #0f172a; border-radius: 8px; border: 1px solid #334155; display: none; }
+        .result.show { display: block; }
+        .result a { color: #818cf8; text-decoration: none; font-weight: 600; font-size: 1.1rem; word-break: break-all; }
+        .result a:hover { text-decoration: underline; }
+        .result .original { color: #64748b; font-size: 0.9rem; margin-top: 4px; word-break: break-all; }
+        .analytics-result { margin-top: 16px; display: none; }
+        .analytics-result.show { display: block; }
+        .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+        .stat-card { background: #0f172a; border-radius: 8px; padding: 16px; border: 1px solid #334155; text-align: center; }
+        .stat-card .value { font-size: 2rem; font-weight: 700; color: #818cf8; }
+        .stat-card .label { color: #94a3b8; font-size: 0.85rem; margin-top: 4px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+        th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #334155; }
+        th { color: #94a3b8; font-weight: 600; font-size: 0.85rem; text-transform: uppercase; }
+        td { color: #e2e8f0; font-size: 0.9rem; }
+        .error { color: #f87171; margin-top: 8px; display: none; }
+        .error.show { display: block; }
+        .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+        .tab { padding: 8px 16px; border-radius: 6px; cursor: pointer; background: #0f172a; color: #94a3b8; border: 1px solid #334155; font-size: 0.9rem; }
+        .tab.active { background: #334155; color: #e2e8f0; border-color: #818cf8; }
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        .copy-btn { background: none; border: none; color: #818cf8; cursor: pointer; font-size: 0.85rem; margin-left: 8px; }
+        .copy-btn:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>URL Shortener</h1>
+        <p class="subtitle">Сокращайте ссылки и отслеживайте аналитику</p>
+
+        <div class="card">
+            <h2>Создать короткую ссылку</h2>
+            <div class="form-group">
+                <input type="url" id="urlInput" placeholder="https://example.com/very/long/url">
+                <button class="btn btn-primary" onclick="shortenURL()">Сократить</button>
+            </div>
+            <div class="form-group">
+                <input type="text" id="customCode" placeholder="Кастомный код (необязательно)" style="max-width: 300px;">
+            </div>
+            <div class="error" id="shortenError"></div>
+            <div class="result" id="shortenResult">
+                <a id="shortLink" href="#" target="_blank"></a>
+                <button class="copy-btn" onclick="copyLink()">скопировать</button>
+                <div class="original" id="originalLink"></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Аналитика</h2>
+            <div class="form-group">
+                <input type="text" id="analyticsCode" placeholder="Введите короткий код (например: abc123)">
+                <button class="btn btn-secondary" onclick="getAnalytics()">Показать</button>
+            </div>
+            <div class="error" id="analyticsError"></div>
+            <div class="analytics-result" id="analyticsResult">
+                <div class="stat-grid">
+                    <div class="stat-card">
+                        <div class="value" id="totalClicks">0</div>
+                        <div class="label">Всего переходов</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="value" id="uniqueAgents">0</div>
+                        <div class="label">User-Agent'ов</div>
+                    </div>
+                </div>
+                <div class="tabs">
+                    <div class="tab active" onclick="switchTab('clicks')">Переходы</div>
+                    <div class="tab" onclick="switchTab('days')">По дням</div>
+                    <div class="tab" onclick="switchTab('months')">По месяцам</div>
+                    <div class="tab" onclick="switchTab('agents')">По User-Agent</div>
+                </div>
+                <div class="tab-content active" id="tab-clicks">
+                    <table><thead><tr><th>Время</th><th>IP</th><th>User-Agent</th></tr></thead><tbody id="clicksTable"></tbody></table>
+                </div>
+                <div class="tab-content" id="tab-days">
+                    <table><thead><tr><th>Дата</th><th>Переходы</th></tr></thead><tbody id="daysTable"></tbody></table>
+                </div>
+                <div class="tab-content" id="tab-months">
+                    <table><thead><tr><th>Месяц</th><th>Переходы</th></tr></thead><tbody id="monthsTable"></tbody></table>
+                </div>
+                <div class="tab-content" id="tab-agents">
+                    <table><thead><tr><th>User-Agent</th><th>Переходы</th></tr></thead><tbody id="agentsTable"></tbody></table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        async function shortenURL() {
+            const url = document.getElementById('urlInput').value.trim();
+            const customCode = document.getElementById('customCode').value.trim();
+            const errEl = document.getElementById('shortenError');
+            const resEl = document.getElementById('shortenResult');
+            errEl.classList.remove('show');
+            resEl.classList.remove('show');
+
+            if (!url) { errEl.textContent = 'Введите URL'; errEl.classList.add('show'); return; }
+
+            try {
+                const body = { url };
+                if (customCode) body.custom_code = customCode;
+                const resp = await fetch('/shorten', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const data = await resp.json();
+                if (!resp.ok) { errEl.textContent = data.error || 'Ошибка'; errEl.classList.add('show'); return; }
+
+                document.getElementById('shortLink').href = data.short_url;
+                document.getElementById('shortLink').textContent = data.short_url;
+                document.getElementById('originalLink').textContent = '→ ' + data.original_url;
+                resEl.classList.add('show');
+            } catch (e) {
+                errEl.textContent = 'Ошибка сети'; errEl.classList.add('show');
+            }
+        }
+
+        function copyLink() {
+            const link = document.getElementById('shortLink').textContent;
+            navigator.clipboard.writeText(link);
+        }
+
+        async function getAnalytics() {
+            const code = document.getElementById('analyticsCode').value.trim();
+            const errEl = document.getElementById('analyticsError');
+            const resEl = document.getElementById('analyticsResult');
+            errEl.classList.remove('show');
+            resEl.classList.remove('show');
+
+            if (!code) { errEl.textContent = 'Введите короткий код'; errEl.classList.add('show'); return; }
+
+            try {
+                const resp = await fetch('/analytics/' + encodeURIComponent(code));
+                const data = await resp.json();
+                if (!resp.ok) { errEl.textContent = data.error || 'Ошибка'; errEl.classList.add('show'); return; }
+
+                document.getElementById('totalClicks').textContent = data.total_clicks;
+                document.getElementById('uniqueAgents').textContent = (data.by_user_agent || []).length;
+
+                const clicksHtml = (data.clicks || []).map(c =>
+                    `<tr><td>${new Date(c.created_at).toLocaleString()}</td><td>${esc(c.ip)}</td><td>${esc(c.user_agent.substring(0, 80))}</td></tr>`
+                ).join('') || '<tr><td colspan="3">Нет данных</td></tr>';
+                document.getElementById('clicksTable').innerHTML = clicksHtml;
+
+                const daysHtml = (data.by_day || []).map(d =>
+                    `<tr><td>${d.date}</td><td>${d.count}</td></tr>`
+                ).join('') || '<tr><td colspan="2">Нет данных</td></tr>';
+                document.getElementById('daysTable').innerHTML = daysHtml;
+
+                const monthsHtml = (data.by_month || []).map(m =>
+                    `<tr><td>${m.month}</td><td>${m.count}</td></tr>`
+                ).join('') || '<tr><td colspan="2">Нет данных</td></tr>';
+                document.getElementById('monthsTable').innerHTML = monthsHtml;
+
+                const agentsHtml = (data.by_user_agent || []).map(a =>
+                    `<tr><td>${esc(a.user_agent.substring(0, 80))}</td><td>${a.count}</td></tr>`
+                ).join('') || '<tr><td colspan="2">Нет данных</td></tr>';
+                document.getElementById('agentsTable').innerHTML = agentsHtml;
+
+                resEl.classList.add('show');
+            } catch (e) {
+                errEl.textContent = 'Ошибка сети'; errEl.classList.add('show');
+            }
+        }
+
+        function switchTab(name) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+            event.target.classList.add('active');
+            document.getElementById('tab-' + name).classList.add('active');
+        }
+
+        function esc(s) {
+            const d = document.createElement('div');
+            d.textContent = s;
+            return d.innerHTML;
+        }
+
+        document.getElementById('urlInput').addEventListener('keydown', e => { if (e.key === 'Enter') shortenURL(); });
+        document.getElementById('analyticsCode').addEventListener('keydown', e => { if (e.key === 'Enter') getAnalytics(); });
+    </script>
+</body>
+</html>

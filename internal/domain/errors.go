@@ -7,5 +7,5 @@ var (
 	ErrShortCodeExists  = errors.New("short code already exists")
 	ErrInvalidURL       = errors.New("invalid URL")
 	ErrShortCodeTooLong = errors.New("short code must be at most 32 characters")
-	ErrShortCodeInvalid = errors.New("short code must contain only letters, digits, hyphens and underscores")
+	ErrShortCodeInvalid = errors.New("short code must contain only alphanumeric characters, hyphens and underscores")
 )

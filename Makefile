@@ -1,13 +1,29 @@
-.PHONY: run test up down
+.PHONY: build run test lint docker-up docker-down migrate
 
-run:
-	go run ./cmd/shortener
+APP_NAME=shortener
+CONFIG_PATH=config/config.yml
+
+build:
+	go build -o bin/$(APP_NAME) ./cmd/shortener
+
+run: build
+	./bin/$(APP_NAME) --config $(CONFIG_PATH)
 
 test:
-	go test ./...
+	go test ./... -v -race
 
-up:
-	docker compose up --build
+lint:
+	golangci-lint run ./...
 
-down:
-	docker compose down
+docker-up:
+	docker-compose up -d --build
+
+docker-down:
+	docker-compose down -v
+
+migrate:
+	@echo "Migrations are applied automatically via docker-entrypoint-initdb.d"
+	@echo "For manual apply: psql -h localhost -U shortener -d shortener -f migrations/00001_init.sql"
+
+tidy:
+	go mod tidy

@@ -1,0 +1,21 @@
+app:
+  name: "url-shortener"
+  env: "local"
+
+http:
+  port: "8080"
+  base_url: "http://localhost:8080"
+
+postgres:
+  dsn: "postgres://shortener:shortener@localhost:5432/shortener?sslmode=disable"
+  max_pool_size: 10
+
+redis:
+  address: "localhost:6379"
+  password: ""
+  db: 0
+  ttl_seconds: 300
+
+logger:
+  level: "debug"
+  format: "console"

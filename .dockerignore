@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+
+.git/
+.idea/
+.vscode/
+.pytest_cache/
+__pycache__/
+
+bin/
+dist/
+tmp/
+coverage.out
+

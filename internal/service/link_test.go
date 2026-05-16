@@ -6,27 +6,34 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/url-shortener-simple/internal/domain"
+	"github.com/wb-go/wbf/logger"
+
+	"github.com/KulaginNikita/url-shortener/internal/domain"
 )
 
 type fakeRepo struct {
-	links map[string]*domain.Link
-}
-
-func newFakeRepo() *fakeRepo {
-	return &fakeRepo{links: make(map[string]*domain.Link)}
+	createCalls int
+	createErrs  []error
+	links       map[string]*domain.Link
+	clicks      []domain.ClickInfo
 }
 
 func (r *fakeRepo) Create(_ context.Context, link *domain.Link) error {
-	if _, exists := r.links[link.ShortCode]; exists {
-		return domain.ErrShortCodeExists
+	r.createCalls++
+	if len(r.createErrs) > 0 {
+		err := r.createErrs[0]
+		r.createErrs = r.createErrs[1:]
+		if err != nil {
+			return err
+		}
 	}
+	if r.links == nil {
+		r.links = make(map[string]*domain.Link)
+	}
+	link.ID = int64(len(r.links) + 1)
+	link.CreatedAt = time.Now()
 	copy := *link
-	copy.ID = int64(len(r.links) + 1)
-	copy.CreatedAt = time.Now()
-	r.links[copy.ShortCode] = &copy
-	link.ID = copy.ID
-	link.CreatedAt = copy.CreatedAt
+	r.links[link.ShortCode] = &copy
 	return nil
 }
 
@@ -39,12 +46,37 @@ func (r *fakeRepo) GetByShortCode(_ context.Context, shortCode string) (*domain.
 	return &copy, nil
 }
 
-type fakeCache struct {
-	values map[string]string
+func (r *fakeRepo) SaveClick(_ context.Context, click *domain.Click) error {
+	r.clicks = append(r.clicks, domain.ClickInfo{
+		UserAgent: click.UserAgent,
+		IP:        click.IP,
+		CreatedAt: time.Now(),
+	})
+	return nil
 }
 
-func newFakeCache() *fakeCache {
-	return &fakeCache{values: make(map[string]string)}
+func (r *fakeRepo) GetClicks(context.Context, int64) ([]domain.ClickInfo, error) {
+	return r.clicks, nil
+}
+
+func (r *fakeRepo) GetClicksByDay(context.Context, int64) ([]domain.DayStat, error) {
+	return nil, nil
+}
+
+func (r *fakeRepo) GetClicksByMonth(context.Context, int64) ([]domain.MonthStat, error) {
+	return nil, nil
+}
+
+func (r *fakeRepo) GetClicksByUserAgent(context.Context, int64) ([]domain.UserAgentStat, error) {
+	return nil, nil
+}
+
+func (r *fakeRepo) CountClicks(context.Context, int64) (int, error) {
+	return len(r.clicks), nil
+}
+
+type fakeCache struct {
+	values map[string]string
 }
 
 func (c *fakeCache) Get(_ context.Context, shortCode string) (string, error) {
@@ -55,49 +87,75 @@ func (c *fakeCache) Get(_ context.Context, shortCode string) (string, error) {
 	return value, nil
 }
 
-func (c *fakeCache) Set(_ context.Context, shortCode string, originalURL string) error {
+func (c *fakeCache) Set(_ context.Context, shortCode, originalURL string) error {
+	if c.values == nil {
+		c.values = make(map[string]string)
+	}
 	c.values[shortCode] = originalURL
 	return nil
 }
 
-func TestShortenWithCustomCode(t *testing.T) {
-	repo := newFakeRepo()
-	cache := newFakeCache()
-	svc := NewLinkService(repo, cache, nil)
+func (c *fakeCache) Delete(_ context.Context, shortCode string) error {
+	delete(c.values, shortCode)
+	return nil
+}
 
-	link, err := svc.Shorten(context.Background(), "https://example.com", "example")
+func TestShortenRetriesGeneratedCodeCollision(t *testing.T) {
+	repo := &fakeRepo{createErrs: []error{domain.ErrShortCodeExists, nil}}
+	cache := &fakeCache{}
+	svc := NewLinkService(repo, cache, nopLogger{})
+
+	link, err := svc.Shorten(context.Background(), "https://example.com/path", "")
 	if err != nil {
-		t.Fatalf("Shorten() error = %v", err)
+		t.Fatalf("Shorten returned error: %v", err)
 	}
-
-	if link.ShortCode != "example" {
-		t.Fatalf("expected custom code example, got %q", link.ShortCode)
+	if repo.createCalls != 2 {
+		t.Fatalf("Create calls = %d, want 2", repo.createCalls)
 	}
-	if cache.values["example"] != "https://example.com" {
-		t.Fatalf("expected link to be cached")
+	if link.ShortCode == "" {
+		t.Fatal("short code is empty")
 	}
-}
-
-func TestShortenRejectsInvalidURL(t *testing.T) {
-	svc := NewLinkService(newFakeRepo(), nil, nil)
-
-	_, err := svc.Shorten(context.Background(), "ftp://example.com", "")
-	if !errors.Is(err, domain.ErrInvalidURL) {
-		t.Fatalf("expected ErrInvalidURL, got %v", err)
+	if got := cache.values[link.ShortCode]; got != link.OriginalURL {
+		t.Fatalf("cached URL = %q, want %q", got, link.OriginalURL)
 	}
 }
 
-func TestResolveUsesCache(t *testing.T) {
-	repo := newFakeRepo()
-	cache := newFakeCache()
-	cache.values["abc"] = "https://cached.example.com"
-	svc := NewLinkService(repo, cache, nil)
+func TestShortenDoesNotRetryCustomCodeCollision(t *testing.T) {
+	repo := &fakeRepo{createErrs: []error{domain.ErrShortCodeExists}}
+	svc := NewLinkService(repo, nil, nopLogger{})
 
-	url, err := svc.Resolve(context.Background(), "abc")
-	if err != nil {
-		t.Fatalf("Resolve() error = %v", err)
+	_, err := svc.Shorten(context.Background(), "https://example.com", "taken")
+	if !errors.Is(err, domain.ErrShortCodeExists) {
+		t.Fatalf("error = %v, want ErrShortCodeExists", err)
 	}
-	if url != "https://cached.example.com" {
-		t.Fatalf("expected cached URL, got %q", url)
+	if repo.createCalls != 1 {
+		t.Fatalf("Create calls = %d, want 1", repo.createCalls)
 	}
 }
+
+func TestResolveRejectsInvalidShortCode(t *testing.T) {
+	repo := &fakeRepo{}
+	svc := NewLinkService(repo, nil, nopLogger{})
+
+	_, err := svc.Resolve(context.Background(), "../bad", "ua", "127.0.0.1")
+	if !errors.Is(err, domain.ErrShortCodeInvalid) {
+		t.Fatalf("error = %v, want ErrShortCodeInvalid", err)
+	}
+}
+
+type nopLogger struct{}
+
+func (nopLogger) Debug(string, ...any)                                           {}
+func (nopLogger) Info(string, ...any)                                            {}
+func (nopLogger) Warn(string, ...any)                                            {}
+func (nopLogger) Error(string, ...any)                                           {}
+func (nopLogger) Debugw(string, ...any)                                          {}
+func (nopLogger) Infow(string, ...any)                                           {}
+func (nopLogger) Warnw(string, ...any)                                           {}
+func (nopLogger) Errorw(string, ...any)                                          {}
+func (n nopLogger) Ctx(context.Context) logger.Logger                            { return n }
+func (n nopLogger) With(...any) logger.Logger                                    { return n }
+func (n nopLogger) WithGroup(string) logger.Logger                               { return n }
+func (nopLogger) LogRequest(context.Context, string, string, int, time.Duration) {}
+func (nopLogger) Log(logger.Level, string, ...logger.Attr)                       {}
+func (nopLogger) LogAttrs(context.Context, logger.Level, string, ...logger.Attr) {}
