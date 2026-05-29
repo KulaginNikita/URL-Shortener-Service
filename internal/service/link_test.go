@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,13 +14,18 @@ import (
 )
 
 type fakeRepo struct {
+	mu          sync.Mutex
 	createCalls int
+	getCalls    int
 	createErrs  []error
 	links       map[string]*domain.Link
 	clicks      []domain.ClickInfo
 }
 
 func (r *fakeRepo) Create(_ context.Context, link *domain.Link) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.createCalls++
 	if len(r.createErrs) > 0 {
 		err := r.createErrs[0]
@@ -38,6 +45,10 @@ func (r *fakeRepo) Create(_ context.Context, link *domain.Link) error {
 }
 
 func (r *fakeRepo) GetByShortCode(_ context.Context, shortCode string) (*domain.Link, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.getCalls++
 	link, ok := r.links[shortCode]
 	if !ok {
 		return nil, domain.ErrLinkNotFound
@@ -47,6 +58,9 @@ func (r *fakeRepo) GetByShortCode(_ context.Context, shortCode string) (*domain.
 }
 
 func (r *fakeRepo) SaveClick(_ context.Context, click *domain.Click) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.clicks = append(r.clicks, domain.ClickInfo{
 		UserAgent: click.UserAgent,
 		IP:        click.IP,
@@ -56,6 +70,9 @@ func (r *fakeRepo) SaveClick(_ context.Context, click *domain.Click) error {
 }
 
 func (r *fakeRepo) GetClicks(context.Context, int64) ([]domain.ClickInfo, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	return r.clicks, nil
 }
 
@@ -72,26 +89,31 @@ func (r *fakeRepo) GetClicksByUserAgent(context.Context, int64) ([]domain.UserAg
 }
 
 func (r *fakeRepo) CountClicks(context.Context, int64) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	return len(r.clicks), nil
 }
 
 type fakeCache struct {
-	values map[string]string
+	values map[string]*domain.Link
 }
 
-func (c *fakeCache) Get(_ context.Context, shortCode string) (string, error) {
+func (c *fakeCache) Get(_ context.Context, shortCode string) (*domain.Link, error) {
 	value, ok := c.values[shortCode]
 	if !ok {
-		return "", errors.New("cache miss")
+		return nil, errors.New("cache miss")
 	}
-	return value, nil
+	copy := *value
+	return &copy, nil
 }
 
-func (c *fakeCache) Set(_ context.Context, shortCode, originalURL string) error {
+func (c *fakeCache) Set(_ context.Context, link *domain.Link) error {
 	if c.values == nil {
-		c.values = make(map[string]string)
+		c.values = make(map[string]*domain.Link)
 	}
-	c.values[shortCode] = originalURL
+	copy := *link
+	c.values[link.ShortCode] = &copy
 	return nil
 }
 
@@ -115,8 +137,8 @@ func TestShortenRetriesGeneratedCodeCollision(t *testing.T) {
 	if link.ShortCode == "" {
 		t.Fatal("short code is empty")
 	}
-	if got := cache.values[link.ShortCode]; got != link.OriginalURL {
-		t.Fatalf("cached URL = %q, want %q", got, link.OriginalURL)
+	if got := cache.values[link.ShortCode]; got.OriginalURL != link.OriginalURL || got.ID != link.ID {
+		t.Fatalf("cached link = %+v, want id=%d url=%q", got, link.ID, link.OriginalURL)
 	}
 }
 
@@ -141,6 +163,84 @@ func TestResolveRejectsInvalidShortCode(t *testing.T) {
 	if !errors.Is(err, domain.ErrShortCodeInvalid) {
 		t.Fatalf("error = %v, want ErrShortCodeInvalid", err)
 	}
+}
+
+func TestResolveCacheHitRecordsClickWithoutPostgresLookup(t *testing.T) {
+	repo := &fakeRepo{}
+	cache := &fakeCache{values: map[string]*domain.Link{
+		"abc": {
+			ID:          42,
+			ShortCode:   "abc",
+			OriginalURL: "https://example.com/cached",
+		},
+	}}
+	svc := NewLinkService(repo, cache, nopLogger{})
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = svc.Close(ctx)
+	}()
+
+	got, err := svc.Resolve(context.Background(), "abc", "ua", "1.2.3.4")
+	if err != nil {
+		t.Fatalf("Resolve returned error: %v", err)
+	}
+	if got != "https://example.com/cached" {
+		t.Fatalf("url = %q, want cached url", got)
+	}
+
+	eventually(t, func() bool {
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
+		return len(repo.clicks) == 1
+	})
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	if repo.getCalls != 0 {
+		t.Fatalf("GetByShortCode calls = %d, want 0", repo.getCalls)
+	}
+}
+
+func TestShortenRejectsUnsafeRedirectTargets(t *testing.T) {
+	tests := []string{
+		"http://localhost/path",
+		"http://127.0.0.1/path",
+		"http://10.0.0.1/path",
+		"http://172.16.1.1/path",
+		"http://192.168.1.1/path",
+		"http://[::1]/path",
+		"https://" + strings.Repeat("a", maxOriginalURLLen) + ".com",
+	}
+
+	for _, rawURL := range tests {
+		t.Run(rawURL, func(t *testing.T) {
+			svc := NewLinkService(&fakeRepo{}, nil, nopLogger{})
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				_ = svc.Close(ctx)
+			}()
+
+			_, err := svc.Shorten(context.Background(), rawURL, "")
+			if !errors.Is(err, domain.ErrInvalidURL) {
+				t.Fatalf("error = %v, want ErrInvalidURL", err)
+			}
+		})
+	}
+}
+
+func eventually(t *testing.T, condition func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("condition was not met before deadline")
 }
 
 type nopLogger struct{}

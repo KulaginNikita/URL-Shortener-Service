@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/wb-go/wbf/logger"
 
@@ -37,12 +36,18 @@ func Run(configPath string) error {
 	}
 
 	srv := &http.Server{
-		Addr:    ":" + cfg.HTTP.Port,
-		Handler: container.Router,
+		Addr:              ":" + cfg.HTTP.Port,
+		Handler:           container.Router,
+		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout,
+		ReadTimeout:       cfg.HTTP.ReadTimeout,
+		WriteTimeout:      cfg.HTTP.WriteTimeout,
+		IdleTimeout:       cfg.HTTP.IdleTimeout,
 	}
 
 	container.Closer.Add("http-server", func(ctx context.Context) error {
-		return srv.Shutdown(ctx)
+		shutdownCtx, cancel := context.WithTimeout(ctx, cfg.HTTP.ShutdownTimeout)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
 	})
 
 	go func() {
@@ -52,5 +57,5 @@ func Run(configPath string) error {
 		}
 	}()
 
-	return container.Closer.WaitAndClose(10 * time.Second)
+	return container.Closer.WaitAndClose(cfg.HTTP.ShutdownTimeout)
 }

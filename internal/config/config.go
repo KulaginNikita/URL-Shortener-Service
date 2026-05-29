@@ -2,16 +2,18 @@ package config
 
 import (
 	"fmt"
+	"time"
 
 	wbfconfig "github.com/wb-go/wbf/config"
 )
 
 type Config struct {
-	App      AppConfig      `mapstructure:"app"`
-	HTTP     HTTPConfig     `mapstructure:"http"`
-	Postgres PostgresConfig `mapstructure:"postgres"`
-	Redis    RedisConfig    `mapstructure:"redis"`
-	Logger   LoggerConfig   `mapstructure:"logger"`
+	App       AppConfig       `mapstructure:"app"`
+	HTTP      HTTPConfig      `mapstructure:"http"`
+	Migration MigrationConfig `mapstructure:"migration"`
+	Postgres  PostgresConfig  `mapstructure:"postgres"`
+	Redis     RedisConfig     `mapstructure:"redis"`
+	Logger    LoggerConfig    `mapstructure:"logger"`
 }
 
 type AppConfig struct {
@@ -20,8 +22,17 @@ type AppConfig struct {
 }
 
 type HTTPConfig struct {
-	Port    string `mapstructure:"port"`
-	BaseURL string `mapstructure:"base_url"`
+	Port              string        `mapstructure:"port"`
+	BaseURL           string        `mapstructure:"base_url"`
+	ReadHeaderTimeout time.Duration `mapstructure:"read_header_timeout"`
+	ReadTimeout       time.Duration `mapstructure:"read_timeout"`
+	WriteTimeout      time.Duration `mapstructure:"write_timeout"`
+	IdleTimeout       time.Duration `mapstructure:"idle_timeout"`
+	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
+}
+
+type MigrationConfig struct {
+	Dir string `mapstructure:"dir"`
 }
 
 type PostgresConfig struct {
@@ -60,6 +71,24 @@ func Load(path string) (*Config, error) {
 	}
 	if c.HTTP.BaseURL == "" {
 		c.HTTP.BaseURL = fmt.Sprintf("http://localhost:%s", c.HTTP.Port)
+	}
+	if c.HTTP.ReadHeaderTimeout == 0 {
+		c.HTTP.ReadHeaderTimeout = 5 * time.Second
+	}
+	if c.HTTP.ReadTimeout == 0 {
+		c.HTTP.ReadTimeout = 10 * time.Second
+	}
+	if c.HTTP.WriteTimeout == 0 {
+		c.HTTP.WriteTimeout = 10 * time.Second
+	}
+	if c.HTTP.IdleTimeout == 0 {
+		c.HTTP.IdleTimeout = 60 * time.Second
+	}
+	if c.HTTP.ShutdownTimeout == 0 {
+		c.HTTP.ShutdownTimeout = 10 * time.Second
+	}
+	if c.Migration.Dir == "" {
+		c.Migration.Dir = "migrations"
 	}
 	if c.Redis.TTL == 0 {
 		c.Redis.TTL = 300

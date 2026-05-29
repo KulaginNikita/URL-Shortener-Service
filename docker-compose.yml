@@ -14,6 +14,12 @@ services:
         condition: service_started
     environment:
       APP_HTTP_PORT: "8080"
+      APP_HTTP_READ_HEADER_TIMEOUT: "5s"
+      APP_HTTP_READ_TIMEOUT: "10s"
+      APP_HTTP_WRITE_TIMEOUT: "10s"
+      APP_HTTP_IDLE_TIMEOUT: "60s"
+      APP_HTTP_SHUTDOWN_TIMEOUT: "10s"
+      APP_MIGRATION_DIR: "migrations"
       APP_POSTGRES_DSN: "postgres://shortener:shortener@postgres:5432/shortener?sslmode=disable"
       APP_REDIS_ADDRESS: "redis:6379"
     restart: unless-stopped
@@ -28,7 +34,6 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./migrations/00001_init.sql:/docker-entrypoint-initdb.d/00001_init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U shortener"]
       interval: 5s

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wb-go/wbf/logger"
@@ -20,6 +22,9 @@ const (
 	shortCodeLength     = 8
 	maxGenerateAttempts = 5
 	clickRecordTimeout  = 3 * time.Second
+	clickQueueSize      = 1024
+	clickWorkerCount    = 4
+	maxOriginalURLLen   = 4096
 	alphabet            = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 )
 
@@ -37,22 +42,59 @@ type LinkRepository interface {
 }
 
 type LinkCache interface {
-	Get(ctx context.Context, shortCode string) (string, error)
-	Set(ctx context.Context, shortCode, originalURL string) error
+	Get(ctx context.Context, shortCode string) (*domain.Link, error)
+	Set(ctx context.Context, link *domain.Link) error
 	Delete(ctx context.Context, shortCode string) error
 }
 
 type LinkService struct {
-	repo   LinkRepository
-	cache  LinkCache
-	logger logger.Logger
+	repo        LinkRepository
+	cache       LinkCache
+	logger      logger.Logger
+	clicks      chan clickEvent
+	workersDone sync.WaitGroup
+	closeOnce   sync.Once
+	closeDone   chan struct{}
+}
+
+type clickEvent struct {
+	linkID    int64
+	shortCode string
+	userAgent string
+	ip        string
 }
 
 func NewLinkService(repo LinkRepository, cache LinkCache, log logger.Logger) *LinkService {
-	return &LinkService{
-		repo:   repo,
-		cache:  cache,
-		logger: log,
+	s := &LinkService{
+		repo:      repo,
+		cache:     cache,
+		logger:    log,
+		clicks:    make(chan clickEvent, clickQueueSize),
+		closeDone: make(chan struct{}),
+	}
+
+	for i := 0; i < clickWorkerCount; i++ {
+		s.workersDone.Add(1)
+		go s.clickWorker()
+	}
+
+	return s
+}
+
+func (s *LinkService) Close(ctx context.Context) error {
+	s.closeOnce.Do(func() {
+		close(s.clicks)
+		go func() {
+			s.workersDone.Wait()
+			close(s.closeDone)
+		}()
+	})
+
+	select {
+	case <-s.closeDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -112,9 +154,9 @@ func (s *LinkService) Resolve(ctx context.Context, shortCode, userAgent, ip stri
 
 	if s.cache != nil {
 		cached, err := s.cache.Get(ctx, shortCode)
-		if err == nil && cached != "" {
-			go s.recordClickByShortCode(shortCode, userAgent, ip)
-			return cached, nil
+		if err == nil && cached != nil && cached.OriginalURL != "" {
+			s.enqueueClick(cached.ID, shortCode, userAgent, ip)
+			return cached.OriginalURL, nil
 		}
 	}
 
@@ -124,41 +166,56 @@ func (s *LinkService) Resolve(ctx context.Context, shortCode, userAgent, ip stri
 	}
 
 	if s.cache != nil {
-		if err := s.cache.Set(ctx, shortCode, link.OriginalURL); err != nil {
+		if err := s.cache.Set(ctx, link); err != nil {
 			s.logger.Warn("failed to cache link", "short_code", shortCode, "error", err)
 		}
 	}
 
-	go s.recordClickByLinkID(link.ID, shortCode, userAgent, ip)
+	s.enqueueClick(link.ID, shortCode, userAgent, ip)
 
 	return link.OriginalURL, nil
 }
 
-func (s *LinkService) recordClickByShortCode(shortCode, userAgent, ip string) {
-	ctx, cancel := context.WithTimeout(context.Background(), clickRecordTimeout)
-	defer cancel()
-
-	link, err := s.repo.GetByShortCode(ctx, shortCode)
-	if err != nil {
-		s.logger.Error("failed to get link for click recording", "short_code", shortCode, "error", err)
+func (s *LinkService) enqueueClick(linkID int64, shortCode, userAgent, ip string) {
+	if linkID == 0 {
+		s.logger.Warn("click skipped because link id is empty", "short_code", shortCode)
 		return
 	}
 
-	s.recordClickByLinkID(link.ID, shortCode, userAgent, ip)
+	event := clickEvent{
+		linkID:    linkID,
+		shortCode: shortCode,
+		userAgent: userAgent,
+		ip:        ip,
+	}
+
+	select {
+	case s.clicks <- event:
+	default:
+		s.logger.Warn("click queue is full; dropping click", "short_code", shortCode)
+	}
 }
 
-func (s *LinkService) recordClickByLinkID(linkID int64, shortCode, userAgent, ip string) {
+func (s *LinkService) clickWorker() {
+	defer s.workersDone.Done()
+
+	for event := range s.clicks {
+		s.saveClick(event)
+	}
+}
+
+func (s *LinkService) saveClick(event clickEvent) {
 	ctx, cancel := context.WithTimeout(context.Background(), clickRecordTimeout)
 	defer cancel()
 
 	click := &domain.Click{
-		LinkID:    linkID,
-		UserAgent: userAgent,
-		IP:        ip,
+		LinkID:    event.linkID,
+		UserAgent: event.userAgent,
+		IP:        event.ip,
 	}
 
 	if err := s.repo.SaveClick(ctx, click); err != nil {
-		s.logger.Error("failed to save click", "short_code", shortCode, "error", err)
+		s.logger.Error("failed to save click", "short_code", event.shortCode, "error", err)
 	}
 }
 
@@ -213,17 +270,45 @@ func (s *LinkService) cacheLink(ctx context.Context, link *domain.Link) {
 	if s.cache == nil {
 		return
 	}
-	if err := s.cache.Set(ctx, link.ShortCode, link.OriginalURL); err != nil {
+	if err := s.cache.Set(ctx, link); err != nil {
 		s.logger.Warn("failed to cache link", "short_code", link.ShortCode, "error", err)
 	}
 }
 
 func validateURL(rawURL string) error {
+	if len(rawURL) == 0 || len(rawURL) > maxOriginalURLLen {
+		return domain.ErrInvalidURL
+	}
+
 	u, err := url.ParseRequestURI(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return domain.ErrInvalidURL
 	}
+
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" || isBlockedRedirectHost(host) {
+		return domain.ErrInvalidURL
+	}
+
 	return nil
+}
+
+func isBlockedRedirectHost(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return true
+	}
+
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast()
 }
 
 func validateShortCode(code string) error {

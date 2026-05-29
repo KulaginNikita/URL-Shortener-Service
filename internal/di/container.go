@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	pgxdriver "github.com/wb-go/wbf/dbpg/pgx-driver"
 	"github.com/wb-go/wbf/ginext"
 	"github.com/wb-go/wbf/logger"
@@ -12,6 +14,7 @@ import (
 
 	httpapi "github.com/KulaginNikita/url-shortener/internal/api/http"
 	"github.com/KulaginNikita/url-shortener/internal/config"
+	"github.com/KulaginNikita/url-shortener/internal/migrator"
 	pgRepo "github.com/KulaginNikita/url-shortener/internal/repository/postgres"
 	redisRepo "github.com/KulaginNikita/url-shortener/internal/repository/redis"
 	"github.com/KulaginNikita/url-shortener/internal/service"
@@ -53,6 +56,10 @@ func NewContainer(ctx context.Context, cfg *config.Config, log logger.Logger, za
 }
 
 func (c *Container) initPostgres(_ context.Context) error {
+	if err := c.runMigrations(); err != nil {
+		return err
+	}
+
 	pg, err := pgxdriver.New(
 		c.Config.Postgres.DSN,
 		c.Logger,
@@ -68,6 +75,22 @@ func (c *Container) initPostgres(_ context.Context) error {
 		pg.Close()
 		return nil
 	})
+
+	return nil
+}
+
+func (c *Container) runMigrations() error {
+	pgCfg, err := pgxpool.ParseConfig(c.Config.Postgres.DSN)
+	if err != nil {
+		return fmt.Errorf("parse postgres config: %w", err)
+	}
+
+	sqlDB := stdlib.OpenDB(*pgCfg.ConnConfig)
+	defer sqlDB.Close()
+
+	if err := migrator.NewMigrator(sqlDB, c.Config.Migration.Dir).Up(); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
 
 	return nil
 }
@@ -100,6 +123,7 @@ func (c *Container) initServices() {
 		cache = c.LinkCache
 	}
 	c.LinkSvc = service.NewLinkService(c.LinkRepo, cache, c.Logger)
+	c.Closer.Add("click-recorder", c.LinkSvc.Close)
 }
 
 func (c *Container) initHTTP() {
