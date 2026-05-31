@@ -1,13 +1,12 @@
 .PHONY: build run test lint docker-up docker-down migrate
 
 APP_NAME=shortener
-CONFIG_PATH=config/config.yml
 
 build:
 	go build -o bin/$(APP_NAME) ./cmd/shortener
 
 run: build
-	./bin/$(APP_NAME) --config $(CONFIG_PATH)
+	./bin/$(APP_NAME)
 
 test:
 	go test ./... -v -race

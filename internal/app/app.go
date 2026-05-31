@@ -12,8 +12,8 @@ import (
 	pkglogger "github.com/KulaginNikita/url-shortener/pkg/logger"
 )
 
-func Run(configPath string) error {
-	cfg, err := config.Load(configPath)
+func Run() error {
+	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

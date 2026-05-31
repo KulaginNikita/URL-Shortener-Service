@@ -15,10 +15,9 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 
 COPY --from=builder /build/shortener .
-COPY --from=builder /build/config/config.yml ./config/config.yml
 COPY --from=builder /build/web ./web
 COPY --from=builder /build/migrations ./migrations
 
 EXPOSE 8080
 
-CMD ["./shortener", "--config", "config/config.yml"]
+CMD ["./shortener"]

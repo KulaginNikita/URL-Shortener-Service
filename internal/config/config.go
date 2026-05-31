@@ -2,100 +2,144 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"time"
 
-	wbfconfig "github.com/wb-go/wbf/config"
+	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	App       AppConfig       `mapstructure:"app"`
-	HTTP      HTTPConfig      `mapstructure:"http"`
-	Migration MigrationConfig `mapstructure:"migration"`
-	Postgres  PostgresConfig  `mapstructure:"postgres"`
-	Redis     RedisConfig     `mapstructure:"redis"`
-	Logger    LoggerConfig    `mapstructure:"logger"`
+	App       AppConfig
+	HTTP      HTTPConfig
+	Migration MigrationConfig
+	Postgres  PostgresConfig
+	Redis     RedisConfig
+	Logger    LoggerConfig
 }
 
 type AppConfig struct {
-	Name string `mapstructure:"name"`
-	Env  string `mapstructure:"env"`
+	Name string
+	Env  string
 }
 
 type HTTPConfig struct {
-	Port              string        `mapstructure:"port"`
-	BaseURL           string        `mapstructure:"base_url"`
-	ReadHeaderTimeout time.Duration `mapstructure:"read_header_timeout"`
-	ReadTimeout       time.Duration `mapstructure:"read_timeout"`
-	WriteTimeout      time.Duration `mapstructure:"write_timeout"`
-	IdleTimeout       time.Duration `mapstructure:"idle_timeout"`
-	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
+	Port              string
+	BaseURL           string
+	ReadHeaderTimeout time.Duration
+	ReadTimeout       time.Duration
+	WriteTimeout      time.Duration
+	IdleTimeout       time.Duration
+	ShutdownTimeout   time.Duration
 }
 
 type MigrationConfig struct {
-	Dir string `mapstructure:"dir"`
+	Dir string
 }
 
 type PostgresConfig struct {
-	DSN         string `mapstructure:"dsn"`
-	MaxPoolSize int32  `mapstructure:"max_pool_size"`
+	DSN         string
+	MaxPoolSize int32
 }
 
 type RedisConfig struct {
-	Address  string `mapstructure:"address"`
-	Password string `mapstructure:"password"`
-	DB       int    `mapstructure:"db"`
-	TTL      int    `mapstructure:"ttl_seconds"`
+	Address  string
+	Password string
+	DB       int
+	TTL      int
 }
 
 type LoggerConfig struct {
-	Level  string `mapstructure:"level"`
-	Format string `mapstructure:"format"`
+	Level  string
+	Format string
 }
 
-func Load(path string) (*Config, error) {
-	cfg := wbfconfig.New()
+func Load() (*Config, error) {
+	_ = godotenv.Load(".env")
 
-	if err := cfg.LoadConfigFiles(path); err != nil {
-		return nil, fmt.Errorf("load config file: %w", err)
+	c := Config{
+		App: AppConfig{
+			Name: getEnv("APP_NAME", "url-shortener"),
+			Env:  getEnv("APP_ENV", "local"),
+		},
+		HTTP: HTTPConfig{
+			Port:              getEnv("APP_HTTP_PORT", "8080"),
+			BaseURL:           getEnv("APP_HTTP_BASE_URL", ""),
+			ReadHeaderTimeout: durationEnv("APP_HTTP_READ_HEADER_TIMEOUT", 5*time.Second),
+			ReadTimeout:       durationEnv("APP_HTTP_READ_TIMEOUT", 10*time.Second),
+			WriteTimeout:      durationEnv("APP_HTTP_WRITE_TIMEOUT", 10*time.Second),
+			IdleTimeout:       durationEnv("APP_HTTP_IDLE_TIMEOUT", 60*time.Second),
+			ShutdownTimeout:   durationEnv("APP_HTTP_SHUTDOWN_TIMEOUT", 10*time.Second),
+		},
+		Migration: MigrationConfig{
+			Dir: getEnv("APP_MIGRATION_DIR", "migrations"),
+		},
+		Postgres: PostgresConfig{
+			DSN:         getEnv("APP_POSTGRES_DSN", ""),
+			MaxPoolSize: int32Env("APP_POSTGRES_MAX_POOL_SIZE", 10),
+		},
+		Redis: RedisConfig{
+			Address:  getEnv("APP_REDIS_ADDRESS", ""),
+			Password: getEnv("APP_REDIS_PASSWORD", ""),
+			DB:       intEnv("APP_REDIS_DB", 0),
+			TTL:      intEnv("APP_REDIS_TTL_SECONDS", 300),
+		},
+		Logger: LoggerConfig{
+			Level:  getEnv("APP_LOGGER_LEVEL", "info"),
+			Format: getEnv("APP_LOGGER_FORMAT", "console"),
+		},
 	}
 
-	cfg.EnableEnv("APP")
-
-	var c Config
-	if err := cfg.Unmarshal(&c); err != nil {
-		return nil, fmt.Errorf("unmarshal config: %w", err)
-	}
-
-	if c.HTTP.Port == "" {
-		c.HTTP.Port = "8080"
-	}
 	if c.HTTP.BaseURL == "" {
 		c.HTTP.BaseURL = fmt.Sprintf("http://localhost:%s", c.HTTP.Port)
 	}
-	if c.HTTP.ReadHeaderTimeout == 0 {
-		c.HTTP.ReadHeaderTimeout = 5 * time.Second
-	}
-	if c.HTTP.ReadTimeout == 0 {
-		c.HTTP.ReadTimeout = 10 * time.Second
-	}
-	if c.HTTP.WriteTimeout == 0 {
-		c.HTTP.WriteTimeout = 10 * time.Second
-	}
-	if c.HTTP.IdleTimeout == 0 {
-		c.HTTP.IdleTimeout = 60 * time.Second
-	}
-	if c.HTTP.ShutdownTimeout == 0 {
-		c.HTTP.ShutdownTimeout = 10 * time.Second
-	}
-	if c.Migration.Dir == "" {
-		c.Migration.Dir = "migrations"
-	}
-	if c.Redis.TTL == 0 {
-		c.Redis.TTL = 300
-	}
-	if c.Logger.Level == "" {
-		c.Logger.Level = "info"
+	if c.Postgres.DSN == "" {
+		return nil, fmt.Errorf("APP_POSTGRES_DSN is required")
 	}
 
 	return &c, nil
+}
+
+func getEnv(key, fallback string) string {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func intEnv(key string, fallback int) int {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func int32Env(key string, fallback int32) int32 {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil {
+		return fallback
+	}
+	return int32(parsed)
+}
+
+func durationEnv(key string, fallback time.Duration) time.Duration {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
